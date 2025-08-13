@@ -1,0 +1,542 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>CCW Email → Estimate (Standalone)</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    :root { color-scheme: light dark; }
+    body { font: 14px/1.4 system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; margin: 20px; }
+    h1 { font-size: 1.15rem; margin: 0 0 10px; }
+    .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .panel { border: 1px solid #8883; border-radius: 8px; padding: 12px; margin: 10px 0; }
+    .label { font-size: 0.82rem; opacity: 0.8; margin-bottom: 4px; }
+    textarea, input, select, button { font: inherit; }
+    textarea { width: 100%; min-height: 140px; padding: 8px; }
+    input[type="text"] { width: 100%; padding: 6px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .hint { font-size: 0.85rem; opacity: 0.8; }
+    .ok { color: #1f7a1f; }
+    .warn { color: #b36b00; }
+    .err { color: #b00020; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { border: 1px solid #ccc; padding: 6px; text-align: left; vertical-align: top; }
+    th { background: #00000008; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; }
+    .btn { padding: 8px 12px; }
+    .btn.primary { background: #1f6feb; color: white; border: none; border-radius: 6px; }
+    .btn.secondary { background: #eee; border: 1px solid #ccc; border-radius: 6px; }
+    .tag { display: inline-block; padding: 2px 6px; border-radius: 999px; font-size: 12px; border: 1px solid #ccc; }
+    .right { text-align: right; }
+    .small { font-size: 0.9rem; }
+    .flex { display: flex; gap: 8px; align-items: center; }
+    .mb6 { margin-bottom: 6px; }
+    .mb10 { margin-bottom: 10px; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <h1>CCW Email → Estimate (Standalone)</h1>
+
+  <div class="panel">
+    <div class="label">Auth</div>
+    <div class="row">
+      <button id="loginBtn" class="btn primary">Sign in with CCO (PKCE)</button>
+      <button id="logoutBtn" class="btn secondary">Sign out</button>
+      <span id="authStatus" class="hint">Not signed in</span>
+      <span id="mockBadge" class="tag hidden">MOCK</span>
+    </div>
+    <div class="hint">
+      This page uses OAuth 2.0 with PKCE directly from the browser. It requires your Cisco app to allow public clients and CORS. If not available, enable MOCK mode below.
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="label">Config</div>
+    <div class="grid">
+      <div><label class="small">Client ID <input id="clientId" type="text" placeholder="your_client_id"></label></div>
+      <div><label class="small">Auth URL <input id="authUrl" type="text" placeholder="https://<cisco-oauth>/authorize"></label></div>
+      <div><label class="small">Token URL <input id="tokenUrl" type="text" placeholder="https://<cisco-oauth>/token"></label></div>
+      <div><label class="small">API Base <input id="apiBase" type="text" placeholder="https://<cisco-commerce-api>"></label></div>
+      <div><label class="small">Scopes <input id="scopes" type="text" value="commerce:estimates"></label></div>
+      <div><label class="small">Redirect URI <input id="redirectUri" type="text" placeholder="https://your.site/index.html"></label></div>
+      <div class="flex"><label class="small"><input id="mockMode" type="checkbox"> MOCK mode (no Cisco calls)</label></div>
+    </div>
+    <div class="hint">Fill these once, then bookmark this page; values persist in localStorage. Redirect URI must match this page URL and be registered in Cisco DevNet.</div>
+  </div>
+
+  <div class="panel">
+    <div class="label">Paste request email</div>
+    <textarea id="emailInput" placeholder="Paste the customer request email here...&#10;Example: Please quote 10x C9300-48P with SmartNet 36 months. SoldTo=1234567 ShipTo=9876543 Ref=Q-2025-0142"></textarea>
+    <div class="row" style="margin-top: 6px;">
+      <button id="parseBtn" class="btn secondary">Parse</button>
+      <span id="parseStatus" class="hint"></span>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="label">Header details</div>
+    <div class="grid">
+      <div><label class="small">Reference <input id="ref" type="text"></label></div>
+      <div><label class="small">Sold-To ID <input id="soldTo" type="text"></label></div>
+      <div><label class="small">Ship-To ID <input id="shipTo" type="text"></label></div>
+      <div><label class="small">End Customer <input id="endCustomer" type="text"></label></div>
+      <div><label class="small">Currency <input id="currency" type="text" value="USD"></label></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="label">Lines</div>
+    <table id="linesTable">
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>PID</th>
+          <th>Description</th>
+          <th>Qty</th>
+          <th>Resolver</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody id="linesBody"></tbody>
+    </table>
+    <div class="row" style="margin-top: 6px;">
+      <button id="addLineBtn" class="btn secondary">Add line</button>
+      <span class="hint">Use PID or description; the resolver will suggest candidates.</span>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="row">
+      <button id="resolveBtn" class="btn secondary">Resolve SKUs</button>
+      <button id="createBtn" class="btn primary">Create estimate in CCW</button>
+      <span id="createStatus" class="hint"></span>
+    </div>
+    <div id="result" class="mono small"></div>
+  </div>
+
+  <script>
+    // -----------------------
+    // Basic persistence
+    // -----------------------
+    const qs = (sel) => document.querySelector(sel);
+    const ls = (k, v) => v === undefined ? localStorage.getItem(k) : localStorage.setItem(k, v);
+    const jls = (k, v) => v === undefined ? JSON.parse(localStorage.getItem(k) || "null") : localStorage.setItem(k, JSON.stringify(v));
+
+    // -----------------------
+    // Config + MOCK
+    // -----------------------
+    const cfg = {
+      clientId: "",
+      authUrl: "",
+      tokenUrl: "",
+      apiBase: "",
+      scopes: "commerce:estimates",
+      redirectUri: "",
+      mock: false
+    };
+
+    function loadConfig() {
+      ["clientId","authUrl","tokenUrl","apiBase","scopes","redirectUri","mock"].forEach(k => {
+        const v = ls("cfg_"+k);
+        if (v !== null) cfg[k] = (k === "mock") ? v === "true" : v;
+      });
+      qs("#clientId").value = cfg.clientId || "";
+      qs("#authUrl").value = cfg.authUrl || "";
+      qs("#tokenUrl").value = cfg.tokenUrl || "";
+      qs("#apiBase").value = cfg.apiBase || "";
+      qs("#scopes").value = cfg.scopes || "commerce:estimates";
+      qs("#redirectUri").value = cfg.redirectUri || location.href.split("#")[0];
+      qs("#mockMode").checked = !!cfg.mock;
+      qs("#mockBadge").classList.toggle("hidden", !cfg.mock);
+    }
+    function saveConfig() {
+      cfg.clientId = qs("#clientId").value.trim();
+      cfg.authUrl = qs("#authUrl").value.trim();
+      cfg.tokenUrl = qs("#tokenUrl").value.trim();
+      cfg.apiBase = qs("#apiBase").value.trim().replace(/\/$/, "");
+      cfg.scopes = qs("#scopes").value.trim() || "commerce:estimates";
+      cfg.redirectUri = qs("#redirectUri").value.trim();
+      cfg.mock = qs("#mockMode").checked;
+      Object.entries(cfg).forEach(([k,v]) => ls("cfg_"+k, String(v)));
+      qs("#mockBadge").classList.toggle("hidden", !cfg.mock);
+    }
+    document.querySelectorAll("#clientId,#authUrl,#tokenUrl,#apiBase,#scopes,#redirectUri,#mockMode").forEach(el => {
+      el.addEventListener("change", saveConfig);
+      el.addEventListener("blur", saveConfig);
+    });
+
+    // -----------------------
+    // OAuth 2.0 PKCE (browser)
+    // -----------------------
+    const authStateKey = "oauth_state";
+    async function sha256(base64url) {
+      const enc = new TextEncoder().encode(base64url);
+      const buf = await crypto.subtle.digest("SHA-256", enc);
+      return new Uint8Array(buf);
+    }
+    function base64url(bytes) {
+      let s = btoa(String.fromCharCode(...bytes));
+      return s.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    }
+    function randStr(len=32) {
+      const arr = new Uint8Array(len);
+      crypto.getRandomValues(arr);
+      return base64url(arr);
+    }
+
+    let accessToken = null;
+    function setAuthStatus() {
+      qs("#authStatus").textContent = accessToken ? "Signed in" : "Not signed in";
+    }
+
+    async function startLogin() {
+      saveConfig();
+      if (cfg.mock) { accessToken = "mock"; setAuthStatus(); return; }
+      const codeVerifier = randStr(48);
+      const codeChallenge = base64url(await sha256(new TextEncoder().encode(codeVerifier)));
+      const state = randStr(16);
+
+      sessionStorage.setItem(authStateKey, JSON.stringify({ codeVerifier, state }));
+      const params = new URLSearchParams({
+        response_type: "code",
+        client_id: cfg.clientId,
+        redirect_uri: cfg.redirectUri,
+        scope: cfg.scopes,
+        state,
+        code_challenge: codeChallenge,
+        code_challenge_method: "S256"
+      });
+      location.href = cfg.authUrl + "?" + params.toString();
+    }
+
+    async function handleAuthCallback() {
+      const url = new URL(location.href);
+      const code = url.searchParams.get("code");
+      const state = url.searchParams.get("state");
+      if (!code) return;
+      try {
+        const st = JSON.parse(sessionStorage.getItem(authStateKey) || "{}");
+        if (!st.state || st.state !== state) throw new Error("State mismatch");
+        const body = new URLSearchParams({
+          grant_type: "authorization_code",
+          code,
+          redirect_uri: cfg.redirectUri,
+          client_id: cfg.clientId,
+          code_verifier: st.codeVerifier
+        });
+        const resp = await fetch(cfg.tokenUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body
+        });
+        if (!resp.ok) throw new Error("Token exchange failed: " + await resp.text());
+        const tok = await resp.json();
+        accessToken = tok.access_token;
+      } catch (e) {
+        alert("Auth error: " + (e.message || e));
+      } finally {
+        // Clean query params
+        history.replaceState({}, "", cfg.redirectUri);
+        setAuthStatus();
+      }
+    }
+
+    function logout() {
+      accessToken = null;
+      setAuthStatus();
+    }
+
+    // -----------------------
+    // Parser
+    // -----------------------
+    function looksLikePid(token) {
+      const t = (token || "").toUpperCase();
+      if (t.length < 4 || t.length > 40) return false;
+      if (!/[A-Z]/.test(t) || !/\d/.test(t)) return false;
+      return /^[A-Z0-9-]+$/.test(t);
+    }
+    function parseQtyFromText(text) {
+      const m =
+        text.match(/\bqty(?:\.|:)?\s*(\d+)\b/i) ||
+        text.match(/\bquantity(?:\.|:)?\s*(\d+)\b/i) ||
+        text.match(/\b(\d+)\s*x\b/i) ||
+        text.match(/\bx\s*(\d+)\b/i) ||
+        text.match(/\b(\d+)\s*units?\b/i);
+      return m ? parseInt(m[1], 10) : undefined;
+    }
+    function parseEmailToDraft(text) {
+      const src = (text || "").replace(/\r/g, "");
+      const rows = src.split("\n").map(l => l.trim());
+      const draft = {
+        reference: (src.match(/\b(ref(?:erence)?|rfq|subject)\s*[:=]\s*([A-Za-z0-9._-]+)/i) || [])[2],
+        soldToId: (src.match(/\b(sold[\s-]*to)\s*[:=]?\s*(\d{6,10})\b/i) || [])[2],
+        shipToId: (src.match(/\b(ship[\s-]*to)\s*[:=]?\s*(\d{6,10})\b/i) || [])[2],
+        endCustomerName: (src.match(/\b(end\s*customer|customer)\s*[:=]\s*([A-Za-z0-9 .,&'-]{3,})/i) || [])[2],
+        currency: (src.match(/\bcurrency\s*[:=]\s*([A-Z]{3})\b/i) || [])[1] || "USD",
+        lines: []
+      };
+
+      for (let i = 0; i < rows.length; i++) {
+        const line = rows[i];
+        if (!line) continue;
+
+        const tokens = line.split(/[,\t;]+/).map(x => x.trim()).filter(Boolean);
+        let pid = null, qty = parseQtyFromText(line), desc = line;
+        for (const t of tokens) {
+          if (looksLikePid(t)) { pid = t.toUpperCase(); break; }
+        }
+        // If starts with bullets/numbers, trim
+        desc = desc.replace(/^\s*[-*•]?\s*\d{0,3}\)?\s*/,'');
+        if (pid || qty || /\b(cisco|switch|router|firepower|smartnet|license|port|poe|transceiver|module|aps?)\b/i.test(desc)) {
+          draft.lines.push({ pid, qty: qty || 1, description: desc });
+        }
+      }
+      if (draft.lines.length === 0) {
+        draft.lines.push({ pid: "", qty: 1, description: "" });
+      }
+      return draft;
+    }
+
+    // -----------------------
+    // Tiny Catalog + Resolver
+    // -----------------------
+    const CATALOG = [
+      { pid: "C9300-48P-A", family: "C9300-48P", desc: "Catalyst 9300 48-port PoE+, Network Advantage" },
+      { pid: "C9300-48P-E", family: "C9300-48P", desc: "Catalyst 9300 48-port PoE+, Network Essentials" },
+      { pid: "C9300-24P-A", family: "C9300-24P", desc: "Catalyst 9300 24-port PoE+, Network Advantage" },
+      { pid: "C9300-24P-E", family: "C9300-24P", desc: "Catalyst 9300 24-port PoE+, Network Essentials" },
+      { pid: "C9200-24P-E", family: "C9200-24P", desc: "Catalyst 9200 24-port PoE+, Essentials" },
+      { pid: "C9200-48P-E", family: "C9200-48P", desc: "Catalyst 9200 48-port PoE+, Essentials" },
+      { pid: "PWR-C1-715WAC", family: "PWR-C1-715WAC", desc: "Catalyst 9300 715W AC power supply" },
+      // Add your frequent SKUs here; swap to a real catalog later.
+    ];
+    function normalizePid(s) { return String(s || "").toUpperCase().replace(/\s+/g, "").replace(/[^A-Z0-9-]/g, ""); }
+    function findExact(pid) { const p = normalizePid(pid); return CATALOG.find(x => x.pid === p) || null; }
+    function findFamilyOrPrefix(token) {
+      const t = normalizePid(token);
+      return CATALOG.filter(x => x.family === t || x.pid.startsWith(t));
+    }
+    function searchByKeywords(text) {
+      const terms = String(text || "").toLowerCase().split(/[^a-z0-9+]+/).filter(Boolean);
+      const score = (item) => {
+        const d = (item.pid + " " + item.desc).toLowerCase();
+        return terms.reduce((acc, t) => acc + (d.includes(t) ? 1 : 0), 0);
+      };
+      return CATALOG
+        .map(x => ({ item: x, s: score(x) }))
+        .filter(x => x.s > 0)
+        .sort((a, b) => b.s - a.s)
+        .slice(0, 5)
+        .map(x => x.item);
+    }
+    function resolveLine(line) {
+      const qty = Number.isFinite(line.qty) ? line.qty : 1;
+      const rawPid = line.pid ? normalizePid(line.pid) : "";
+      const desc = line.description || "";
+
+      if (rawPid) {
+        const exact = findExact(rawPid);
+        if (exact) return { status: "resolved", choice: { pid: exact.pid, qty, desc: exact.desc }, candidates: [] };
+        const fam = findFamilyOrPrefix(rawPid.replace(/-([A-Z])$/, ""));
+        if (fam.length === 1) return { status: "needs_confirmation", qty, candidates: fam, reason: "incomplete_pid" };
+        if (fam.length > 1) return { status: "needs_confirmation", qty, candidates: fam, reason: "multiple_variants" };
+      }
+      if (desc) {
+        const byDesc = searchByKeywords(desc);
+        if (byDesc.length === 1) return { status: "needs_confirmation", qty, candidates: byDesc, reason: "desc_match" };
+        if (byDesc.length > 1) return { status: "needs_confirmation", qty, candidates: byDesc, reason: "desc_ambiguous" };
+      }
+      return { status: "unresolved", qty, candidates: [], reason: "no_match" };
+    }
+
+    // -----------------------
+    // UI state
+    // -----------------------
+    let draft = { reference: "", soldToId: "", shipToId: "", endCustomerName: "", currency: "USD", lines: [] };
+
+    function bindHeader() {
+      qs("#ref").value = draft.reference || "";
+      qs("#soldTo").value = draft.soldToId || "";
+      qs("#shipTo").value = draft.shipToId || "";
+      qs("#endCustomer").value = draft.endCustomerName || "";
+      qs("#currency").value = draft.currency || "USD";
+    }
+    function readHeader() {
+      draft.reference = qs("#ref").value.trim();
+      draft.soldToId = qs("#soldTo").value.trim();
+      draft.shipToId = qs("#shipTo").value.trim();
+      draft.endCustomerName = qs("#endCustomer").value.trim();
+      draft.currency = qs("#currency").value.trim() || "USD";
+    }
+
+    function renderLines() {
+      const tbody = qs("#linesBody");
+      tbody.innerHTML = "";
+      draft.lines.forEach((ln, idx) => {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+          <td>${idx+1}</td>
+          <td><input data-idx="${idx}" data-field="pid" type="text" value="${ln.pid || ""}" /></td>
+          <td><input data-idx="${idx}" data-field="description" type="text" value="${ln.description || ""}" /></td>
+          <td><input data-idx="${idx}" data-field="qty" type="number" min="1" value="${ln.qty || 1}" style="width:80px"/></td>
+          <td class="small" id="resolver-${idx}"></td>
+          <td class="right"><button class="btn secondary" data-del="${idx}">Delete</button></td>
+        `;
+        tbody.appendChild(tr);
+      });
+      tbody.querySelectorAll("input").forEach(inp => {
+        inp.addEventListener("change", (e) => {
+          const i = parseInt(e.target.dataset.idx, 10);
+          const f = e.target.dataset.field;
+          if (f === "qty") {
+            draft.lines[i][f] = Math.max(1, parseInt(e.target.value || "1", 10));
+          } else {
+            draft.lines[i][f] = e.target.value;
+          }
+        });
+      });
+      tbody.querySelectorAll("button[data-del]").forEach(btn => {
+        btn.addEventListener("click", (e) => {
+          const i = parseInt(e.target.dataset.del, 10);
+          draft.lines.splice(i, 1);
+          if (draft.lines.length === 0) draft.lines.push({ pid: "", qty: 1, description: "" });
+          renderLines();
+        });
+      });
+    }
+
+    function showResolver(idx, res) {
+      const cell = qs("#resolver-"+idx);
+      if (!cell) return;
+      if (!res) { cell.textContent = ""; return; }
+      if (res.status === "resolved") {
+        cell.innerHTML = `<span class="ok">Resolved: ${res.choice.pid}</span>`;
+        draft.lines[idx].pid = res.choice.pid;
+      } else if (res.status === "needs_confirmation") {
+        const opts = res.candidates.map(c => `<label class="small"><input type="radio" name="cand-${idx}" value="${c.pid}"> ${c.pid} — ${c.desc}</label>`).join("<br>");
+        cell.innerHTML = `<div class="warn">Pick one:</div>${opts}`;
+        cell.querySelectorAll(`input[name="cand-${idx}"]`).forEach(r => {
+          r.addEventListener("change", (e) => {
+            draft.lines[idx].pid = e.target.value;
+            cell.innerHTML = `<span class="ok">Selected: ${e.target.value}</span>`;
+          });
+        });
+      } else {
+        cell.innerHTML = `<span class="err">Unresolved. Enter PID or improve description.</span>`;
+      }
+    }
+
+    async function resolveAll() {
+      readHeader();
+      draft.lines.forEach((ln, idx) => {
+        const res = resolveLine(ln);
+        showResolver(idx, res);
+      });
+    }
+
+    // -----------------------
+    // CCW calls (browser)
+    // -----------------------
+    async function ccwCreateEstimate(token, payload) {
+      if (cfg.mock || !token) {
+        await new Promise(r => setTimeout(r, 400));
+        return { estimateId: "EST-" + Math.random().toString(36).slice(2, 8).toUpperCase(), link: "https://ccw.example/est/..." };
+      }
+      const h = { "Authorization": "Bearer " + token, "Content-Type": "application/json" };
+
+      // 1) Create estimate
+      let resp = await fetch(cfg.apiBase + "/commerce/v1/estimates", {
+        method: "POST", headers: h,
+        body: JSON.stringify({
+          soldToId: payload.soldToId,
+          reference: payload.reference,
+          currency: payload.currency || "USD",
+          endCustomerName: payload.endCustomerName || "",
+          notes: payload.notes || ""
+        })
+      });
+      if (!resp.ok) throw new Error("Create estimate failed: " + await resp.text());
+      const est = await resp.json();
+
+      // 2) Add lines
+      for (const line of payload.lines) {
+        resp = await fetch(cfg.apiBase + `/commerce/v1/estimates/${est.estimateId}/lines`, {
+          method: "POST", headers: h,
+          body: JSON.stringify({
+            pid: line.pid, quantity: line.qty,
+            // Extend: options/service/subscription as needed
+          })
+        });
+        if (!resp.ok) throw new Error("Add line failed: " + await resp.text());
+        await resp.json();
+      }
+
+      // 3) Price
+      resp = await fetch(cfg.apiBase + `/commerce/v1/estimates/${est.estimateId}/price`, { method: "POST", headers: h });
+      if (!resp.ok) throw new Error("Price failed: " + await resp.text());
+      const priced = await resp.json();
+
+      return { estimateId: est.estimateId, link: est.link, totals: priced?.totals || {} };
+    }
+
+    async function createEstimate() {
+      readHeader();
+      // Validate
+      const missing = [];
+      if (!draft.soldToId) missing.push("Sold-To ID");
+      if (!draft.lines.length) missing.push("at least one line");
+      const unresolved = draft.lines.filter(l => !l.pid || !l.qty);
+      if (unresolved.length) missing.push("resolve all PIDs and quantities");
+      if (missing.length) { qs("#createStatus").innerHTML = "Missing: " + missing.join(", "); return; }
+
+      qs("#createStatus").textContent = "Creating estimate...";
+      try {
+        const result = await ccwCreateEstimate(accessToken, draft);
+        qs("#createStatus").innerHTML = `<span class="ok">Done.</span>`;
+        qs("#result").textContent = JSON.stringify(result, null, 2);
+      } catch (e) {
+        qs("#createStatus").innerHTML = `<span class="err">${e.message || e}</span>`;
+      }
+    }
+
+    // -----------------------
+    // Wire up
+    // -----------------------
+    window.addEventListener("DOMContentLoaded", async () => {
+      loadConfig();
+      setAuthStatus();
+
+      qs("#loginBtn").addEventListener("click", startLogin);
+      qs("#logoutBtn").addEventListener("click", logout);
+      qs("#parseBtn").addEventListener("click", () => {
+        const txt = qs("#emailInput").value;
+        draft = parseEmailToDraft(txt);
+        bindHeader();
+        renderLines();
+        qs("#parseStatus").textContent = `Parsed ${draft.lines.length} line(s).`;
+      });
+      qs("#addLineBtn").addEventListener("click", () => {
+        draft.lines.push({ pid: "", qty: 1, description: "" });
+        renderLines();
+      });
+      qs("#resolveBtn").addEventListener("click", resolveAll);
+      qs("#createBtn").addEventListener("click", createEstimate);
+
+      // Auto-fill redirectUri with current URL
+      if (!qs("#redirectUri").value) {
+        qs("#redirectUri").value = location.href.split("#")[0];
+        saveConfig();
+      }
+
+      // Handle OAuth callback
+      await handleAuthCallback();
+
+      // Restore last email text for convenience
+      const saved = ls("last_email");
+      if (saved) qs("#emailInput").value = saved;
+      qs("#emailInput").addEventListener("input", () => ls("last_email", qs("#emailInput").value));
+    });
+  </script>
+</body>
+</html>
